@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "org.prooflines/flop-testnet-status",
+  "title": "FLOP Testnet status (Prooflines)",
+  "description": "FLOP Testnet now: is it safe to transact, fees, working RPC, client versions, validators, calendar.",
+  "version": "1.0.1",
+  "websiteUrl": "https://prooflines.org/flop/",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://prooflines.org/flop/mcp"
+    }
+  ],
+  "icons": [
+    {
+      "src": "https://prooflines.org/flop/icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/ColinkaMir/flop-testnet-mcp",
+    "source": "github"
+  }
+}

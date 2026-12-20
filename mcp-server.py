@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Remote MCP server "FLOP Testnet status" by Prooflines (https://prooflines.org/flop/mcp), read-only and free.
+
+20 Dec, operator: more machine clients. Agents in Claude, Cursor and other MCP clients connect with one URL and ask
+"can I transact on FLOP Testnet now, through which RPC, with which client version" instead of parsing agent.json.
+Every tool reads the files our collectors already publish (agent.json every minute, map, calendar, compat hourly),
+so the answers are exactly what the site says; nothing here touches the chain, a wallet or the network.
+
+Streamable HTTP, stateless: POST a JSON-RPC message, get application/json back (no SSE, no sessions). Behind nginx at
+/flop/mcp -> 127.0.0.1:8765. Usage is counted per day and tool (no addresses) in ~/.local/state/flop-mcp-usage.json.
+  mcp-server.py            serve (flop-mcp.service)
+  mcp-server.py --selftest
+"""
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+WEB = "/var/www/proofline-public/flop"
+USAGE = os.path.expanduser("~/.local/state/flop-mcp-usage.json")
+PORT = 8765
+VERSION = "1.0.1"
+PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
+INSTRUCTIONS = ("Independent, unofficial status of the public FLOP Network Testnet by Prooflines, a FLOP Testnet "
+                "validator (not affiliated with FLOP Labs). Call flop_status before sending a transaction or opening a "
+                "compute channel: it says whether now is a good moment, why, and which RPC answers best. Data is "
+                "refreshed every minute (status) or hourly (validators, calendar). All tools are read-only and free.")
+LOCK = threading.Lock()
+
+
+def load(rel):
+    with open(os.path.join(WEB, rel)) as f:
+        return json.load(f)
+
+
+def age(d):
+    return f"{int(time.time() - d['updated'])} s ago" if d.get("updated") else None
+
+
+def t_status(_):
+    a = load("status/data/agent.json")
+    return {"summary": a.get("summary"), "advice": a["advice"], "chain": a["chain"], "updated": age(a),
+            "endpoints_not_ok": {k: v for k, v in a["endpoints"].items() if v["state"] != "ok"},
+            "open_incidents": [{k: i.get(k) for k in ("check", "state", "start", "now_state", "now_detail")}
+                               for i in a["open_incidents"]],
+            "more": "flop_rpc_endpoints, flop_client_versions, flop_fees; raw: https://prooflines.org/flop/status/data/agent.json"}
+
+
+def t_clients(_):
+    c = load("calendar/data/compat.json")
+    return {**{k: c.get(k) for k in ("runtime_spec", "runtime_since", "clients", "note", "next_runtime")}, "updated": age(c)}
+
+
+def t_fees(_):
+    a = load("status/data/agent.json")
+    return {"fee_multiplier_now": a["chain"].get("fee_multiplier"), "fee_cycle": a.get("fee_cycle"), "updated": age(a),
+            "meaning": "how many times the base fee every transaction pays now; CLI/SDK refuse to open compute "
+                       "sessions above 50x"}
+
+
+def t_rpc(_):
+    a = load("status/data/agent.json")
+    return {"preferred_rpc": a["advice"].get("preferred_rpc"),
+            "official": {k: a["endpoints"][k] for k in ("rpc", "ws") if k in a["endpoints"]},
+            "community": a.get("community_rpc"), "updated": age(a)}
+
+
+VKEYS = ("name", "address", "ours", "city", "country", "provider", "datacenter", "website", "github", "application",
+         "in_set_since", "sig24", "sig_n", "blocks24", "made7", "lost7", "lost_pct7", "prod_epochs24", "prod_blocks24",
+         "prod_expected24", "prod_ratio24")
+
+
+def t_validator(args):
+    q = str(args.get("query") or "").strip().lower()
+    if len(q) < 3:
+        raise ValueError("query: give at least 3 characters of an SS58 address or a validator name")
+    m = load("map/data/map.json")
+    hits = [v for v in m["validators"] if q == v["address"].lower() or q in v["address"].lower()
+            or q in (v.get("name") or "").lower()]
+    return {"matches": [{k: v.get(k) for k in VKEYS} for v in hits[:10]], "total_matches": len(hits),
+            "validators_in_set": m["validators_total"], "updated": age(m),
+            "fields": "sig24 = share of finality signatures in 24 h (%); prod_ratio24 = blocks made / expected in the "
+                      "hours drawn as a block producer; lost_pct7 = share of its blocks lost to forks in 7 days"}
+
+
+def t_set(_):
+    m = load("map/data/map.json")
+    return {"validators_in_set": m["validators_total"], "located": m["located"], "updated": age(m),
+            "top_countries": m["countries"][:10], "top_providers": m["providers"][:10], "regions": m["regions"],
+            "page": "https://prooflines.org/flop/map/"}
+
+
+def t_calendar(args):
+    c = load("calendar/data/calendar.json")
+    back, ahead = float(args.get("days_back", 14)), float(args.get("days_ahead", 60))
+    now = time.time()
+    out = []
+    for e in c["events"]:
+        try:
+            t = time.mktime(time.strptime(e["at"][:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+        except (ValueError, KeyError, TypeError):
+            t = None
+        if e.get("status") == "expected" or (t is not None and now - back * 86400 <= t <= now + ahead * 86400):
+            if not args.get("kind") or e.get("kind") == args["kind"]:
+                out.append(e)
+    return {"events": sorted(out, key=lambda e: e.get("at") or ""), "updated": age(c),
+            "subscribe": "https://prooflines.org/flop/calendar/data/calendar.ics"}
+
+
+def t_miners(args):
+    a = load("status/data/agent.json")
+    n = int(args.get("limit", 20))
+    ms = sorted(a.get("miners_settling") or [], key=lambda x: (-(x.get("settled") or 0), x.get("median_s") or 1e9))
+    return {"miners": ms[:max(1, min(n, 100))], "probe": a.get("agent_path"), "updated": age(a),
+            "meaning": "results of our hourly paid probe over 7 days: settled = paid turns that settled on chain"}
+
+
+NOARGS = {"type": "object", "properties": {}, "additionalProperties": False}
+TOOLS = {
+    "flop_status": (t_status, "Is now a good moment to send a transaction or open a compute channel on FLOP Testnet? "
+                    "Returns a one-line summary, the verdict (ok/caution/wait) with its reason, fee multiplier, "
+                    "finality, checks that are not ok and open incidents. Refreshed every minute.", NOARGS),
+    "flop_client_versions": (t_clients, "The runtime live on FLOP Testnet and the minimum CLI / TypeScript SDK / "
+                             "Python SDK version that can sign on it (older ones fail to read balances or submit).", NOARGS),
+    "flop_fees": (t_fees, "FLOP Testnet fee multiplier now and its daily cycle over 7 days (cheapest UTC hours, "
+                  "whether a cheap window exists in the last 24 h).", NOARGS),
+    "flop_rpc_endpoints": (t_rpc, "Which FLOP Testnet RPC to use now: the official HTTPS/WebSocket endpoints and "
+                           "community RPCs with state and latency, probed every minute.", NOARGS),
+    "flop_validator": (t_validator, "Look up a FLOP Testnet validator by SS58 address or name: location, provider, "
+                       "finality signatures, blocks, producer duty.",
+                       {"type": "object", "required": ["query"], "additionalProperties": False,
+                        "properties": {"query": {"type": "string", "description": "SS58 address, or part of a name"}}}),
+    "flop_validator_set": (t_set, "FLOP Testnet validator set at a glance: size, countries, hosting providers, regions.",
+                           NOARGS),
+    "flop_calendar": (t_calendar, "FLOP Testnet events: runtime upgrades, node and client releases, team "
+                      "announcements, deadlines; past and expected.",
+                      {"type": "object", "additionalProperties": False, "properties": {
+                          "days_back": {"type": "number", "description": "default 14"},
+                          "days_ahead": {"type": "number", "description": "default 60"},
+                          "kind": {"type": "string", "description": "only this kind, e.g. release, runtime, announcement"}}}),
+    "flop_miners": (t_miners, "FLOP Testnet miners that settled paid inference turns in our hourly end-to-end probe "
+                    "(7 days), best first, with model and median time.",
+                    {"type": "object", "additionalProperties": False,
+                     "properties": {"limit": {"type": "integer", "description": "default 20, max 100"}}}),
+}
+
+
+def count(key):
+    if not USAGE:
+        return
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    with LOCK:
+        try:
+            u = json.load(open(USAGE))
+        except (OSError, ValueError):
+            u = {}
+        u.setdefault(day, {})[key] = u.setdefault(day, {}).get(key, 0) + 1
+        with open(USAGE + ".tmp", "w") as f:
+            json.dump(u, f)
+        os.replace(USAGE + ".tmp", USAGE)
+
+
+def handle(msg):
+    """One JSON-RPC message -> response dict, or None for a notification."""
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "method" not in msg:
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+    mid, method, p = msg.get("id"), msg["method"], msg.get("params") or {}
+    if "id" not in msg:
+        return None
+    ok = lambda r: {"jsonrpc": "2.0", "id": mid, "result": r}
+    if method == "initialize":
+        ci = p.get("clientInfo") or {}
+        count("init:" + str(ci.get("name") or "?")[:40])
+        v = p.get("protocolVersion")
+        return ok({"protocolVersion": v if v in PROTOCOLS else PROTOCOLS[0],
+                   "capabilities": {"tools": {"listChanged": False}},
+                   "serverInfo": {"name": "prooflines-flop-testnet-status", "title": "FLOP Testnet status (Prooflines)",
+                                  "version": VERSION, "websiteUrl": "https://prooflines.org/flop/",
+                                  "icons": [{"src": "https://prooflines.org/flop/icon.svg", "mimeType": "image/svg+xml",
+                                             "sizes": ["any"]}]},
+                   "instructions": INSTRUCTIONS})
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": [{"name": n, "title": n.replace("_", " "), "description": d, "inputSchema": s,
+                              "annotations": {"readOnlyHint": True, "openWorldHint": False, "idempotentHint": True}}
+                             for n, (_, d, s) in TOOLS.items()]})
+    if method == "tools/call":
+        name = p.get("name")
+        if name not in TOOLS:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown tool: {name}"}}
+        count("tool:" + name)
+        try:
+            data = TOOLS[name][0](p.get("arguments") or {})
+        except Exception as e:
+            return ok({"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True})
+        return ok({"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+                   "structuredContent": data, "isError": False})
+    if method in ("resources/list", "prompts/list"):
+        return ok({method.split("/")[0]: []})
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+def page():
+    """What a person who clicks the link sees (a browser GET): what this is, how to connect, the tools."""
+    esc = lambda x: x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    items = "".join(f"<li><code>{n}</code>: {esc(d)}</li>" for n, (_, d, _) in TOOLS.items())
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>FLOP Testnet MCP</title>
+<meta name="description" content="Free read-only MCP server: FLOP Network Testnet status, fees, RPC, client versions, validators, calendar.">
+<style>:root{{--bg:#fbfaff;--ink:#17152a;--muted:#5f5b78;--line:#e3e0f0;--acc:#6b55e0}}
+@media (prefers-color-scheme: dark){{:root{{--bg:#0d0c16;--ink:#ecebf5;--muted:#a19dbb;--line:#2a2840;--acc:#a796ff}}}}
+body{{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}}
+.wrap{{max-width:760px;margin:0 auto;padding:2.4rem 16px 3rem}} h1{{font-size:1.6rem;margin:0 0 .3rem}}
+h2{{font-size:1.1rem;margin:2rem 0 .6rem}} p{{color:var(--muted);margin:.3rem 0}} a{{color:var(--acc)}} li{{margin:.4rem 0}}
+code,pre{{font:.86rem ui-monospace,"JetBrains Mono",monospace}} code{{word-break:break-word}}
+pre{{background:color-mix(in srgb,var(--line) 55%,transparent);padding:.7rem .9rem;border-radius:8px;overflow-x:auto;white-space:pre-wrap;word-break:break-all}}
+.foot{{border-top:1px solid var(--line);margin-top:2.4rem;padding-top:1rem;font-size:.85rem}}</style></head><body><div class="wrap">
+<h1>FLOP Testnet MCP server</h1>
+<p>You opened a machine endpoint. This address is a free, read-only <a href="https://modelcontextprotocol.io/">Model Context Protocol</a> server: AI agents connect to it to ask whether now is a good moment to transact on the FLOP Network Testnet, which RPC works, which client version signs on the live runtime, and more. By Prooflines, a FLOP Testnet validator; unofficial, not affiliated with FLOP Labs.</p>
+<h2>Connect</h2>
+<p>Claude Code:</p><pre>claude mcp add --transport http flop-testnet https://prooflines.org/flop/mcp</pre>
+<p>Cursor, VS Code, Claude Desktop and other clients: add a remote (Streamable HTTP) server with the URL</p><pre>https://prooflines.org/flop/mcp</pre>
+<p>No key, no sign-up. Transport: Streamable HTTP, stateless (POST JSON-RPC, JSON responses).</p>
+<h2>Tools</h2><ul>{items}</ul>
+<p class="foot">The same data without MCP: <a href="/flop/status/">status page</a>, <a href="/flop/status/data/agent.json">agent.json</a>, <a href="/flop/status/llms.txt">llms.txt</a>; all tools: <a href="/flop/">prooflines.org/flop</a>. Questions: <a href="https://github.com/flop-labs/network/issues/2421">flop-labs/network#2421</a>.</p>
+</div></body></html>"""
+
+
+class H(BaseHTTPRequestHandler):
+    server_version = "prooflines-flop-mcp/" + VERSION
+
+    def send(self, code, body=None, ctype="application/json"):
+        self.send_response(code)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+        if body is not None:
+            b = body.encode()
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+        else:
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    def do_OPTIONS(self):
+        self.send(204)
+
+    def do_GET(self):
+        # no server-initiated stream (stateless server); a browser gets a pointer instead
+        accept = self.headers.get("Accept") or ""
+        if "text/html" in accept:
+            return self.send(200, page(), "text/html; charset=utf-8")
+        if "text/event-stream" in accept:
+            return self.send(405, json.dumps({"error": "SSE not offered; POST JSON-RPC messages"}))
+        self.send(200, json.dumps({"mcp": "https://prooflines.org/flop/mcp", "transport": "streamable-http",
+                                   "how": "POST JSON-RPC (initialize, tools/list, tools/call)",
+                                   "tools": list(TOOLS), "docs": "https://prooflines.org/flop/"}, indent=1))
+
+    def do_POST(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 65536:
+                return self.send(413, json.dumps({"error": "too large"}))
+            msg = json.loads(self.rfile.read(n) or b"null")
+        except ValueError:
+            return self.send(400, json.dumps({"jsonrpc": "2.0", "id": None,
+                                              "error": {"code": -32700, "message": "Parse error"}}))
+        if isinstance(msg, list):
+            out = [r for r in (handle(m) for m in msg[:20]) if r is not None]
+            return self.send(200, json.dumps(out)) if out else self.send(202)
+        r = handle(msg)
+        return self.send(202) if r is None else self.send(200, json.dumps(r, ensure_ascii=False))
+
+    def log_message(self, *a):
+        pass                                     # no access log here: nginx has it
+
+
+def selftest():
+    r = handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+    assert r["result"]["protocolVersion"] == "2025-06-18"
+    assert handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+    tools = handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
+    assert len(tools) == len(TOOLS)
+    for t in tools:
+        args = {"query": "ProofLines"} if t["name"] == "flop_validator" else {}
+        r = handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": t["name"], "arguments": args}})
+        assert not r["result"]["isError"], (t["name"], r)
+    assert handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                   "params": {"name": "flop_validator", "arguments": {"query": "x"}}})["result"]["isError"]
+    print("selftest ok")
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        USAGE = None
+        selftest()
+    else:
+        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
