@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 WEB = "/var/www/proofline-public/flop"
 USAGE = os.path.expanduser("~/.local/state/flop-mcp-usage.json")
 PORT = 8765
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 INSTRUCTIONS = ("Independent, unofficial status of the public FLOP Network Testnet by Prooflines, a FLOP Testnet "
                 "validator (not affiliated with FLOP Labs). Call flop_status before sending a transaction or opening a "
@@ -45,6 +45,7 @@ def t_status(_):
             "endpoints_not_ok": {k: v for k, v in a["endpoints"].items() if v["state"] != "ok"},
             "open_incidents": [{k: i.get(k) for k in ("check", "state", "start", "now_state", "now_detail")}
                                for i in a["open_incidents"]],
+            "network_sessions": a.get("network_sessions"),
             "more": "flop_rpc_endpoints, flop_client_versions, flop_fees; raw: https://prooflines.org/flop/status/data/agent.json"}
 
 
@@ -113,8 +114,15 @@ def t_miners(args):
     a = load("status/data/agent.json")
     n = int(args.get("limit", 20))
     ms = sorted(a.get("miners_settling") or [], key=lambda x: (-(x.get("settled") or 0), x.get("median_s") or 1e9))
+    try:
+        net = load("status/data/sessions.json").get("miners_24h") or []
+    except (OSError, ValueError):
+        net = []
     return {"miners": ms[:max(1, min(n, 100))], "probe": a.get("agent_path"), "updated": age(a),
-            "meaning": "results of our hourly paid probe over 7 days: settled = paid turns that settled on chain"}
+            "meaning": "results of our paid probe (every 4 h) over 7 days: settled = paid turns that settled on chain",
+            "network_miners_24h": net[:max(1, min(n, 100))],
+            "network_meaning": "every miner with 20+ offer-backed channels in 24 h, from public chain events, fewest "
+                               "non-deliveries first: not_delivered_pct = accepted offers left to time out"}
 
 
 NOARGS = {"type": "object", "properties": {}, "additionalProperties": False}
@@ -140,8 +148,8 @@ TOOLS = {
                           "days_back": {"type": "number", "description": "default 14"},
                           "days_ahead": {"type": "number", "description": "default 60"},
                           "kind": {"type": "string", "description": "only this kind, e.g. release, runtime, announcement"}}}),
-    "flop_miners": (t_miners, "FLOP Testnet miners that settled paid inference turns in our hourly end-to-end probe "
-                    "(7 days), best first, with model and median time.",
+    "flop_miners": (t_miners, "FLOP Testnet miners: those that settled paid turns in our end-to-end probe (7 days), and "
+                    "every miner's non-delivery rate on offer-backed channels over 24 h from public chain events.",
                     {"type": "object", "additionalProperties": False,
                      "properties": {"limit": {"type": "integer", "description": "default 20, max 100"}}}),
 }

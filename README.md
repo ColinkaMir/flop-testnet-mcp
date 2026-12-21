@@ -32,7 +32,7 @@ Cursor, VS Code, Claude Desktop and other clients: add a remote (Streamable HTTP
 | `flop_validator` | A validator by SS58 address or name: location, provider, finality signatures, blocks, producer duty. |
 | `flop_validator_set` | Set size, countries, hosting providers, regions. |
 | `flop_calendar` | Runtime upgrades, node and client releases, team announcements, deadlines. |
-| `flop_miners` | Miners that settled paid inference turns in our hourly end-to-end probe (7 days). |
+| `flop_miners` | Miners that settled paid turns in our end-to-end probe (7 days), and every miner's non-delivery rate over 24 h from public chain events. |
 
 All tools are marked read-only. Nothing here signs, sends or holds funds.
 
