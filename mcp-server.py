@@ -162,8 +162,8 @@ def count(key):
         os.replace(USAGE + ".tmp", USAGE)
 
 
-def handle(msg):
-    """One JSON-RPC message -> response dict, or None for a notification."""
+def handle(msg, ours=False):
+    """One JSON-RPC message -> response dict, or None for a notification. `ours`: our own checks, not counted."""
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "method" not in msg:
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     mid, method, p = msg.get("id"), msg["method"], msg.get("params") or {}
@@ -172,7 +172,8 @@ def handle(msg):
     ok = lambda r: {"jsonrpc": "2.0", "id": mid, "result": r}
     if method == "initialize":
         ci = p.get("clientInfo") or {}
-        count("init:" + str(ci.get("name") or "?")[:40])
+        if not ours:
+            count("init:" + str(ci.get("name") or "?")[:40])
         v = p.get("protocolVersion")
         return ok({"protocolVersion": v if v in PROTOCOLS else PROTOCOLS[0],
                    "capabilities": {"tools": {"listChanged": False}},
@@ -191,7 +192,8 @@ def handle(msg):
         name = p.get("name")
         if name not in TOOLS:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown tool: {name}"}}
-        count("tool:" + name)
+        if not ours:
+            count("tool:" + name)
         try:
             data = TOOLS[name][0](p.get("arguments") or {})
         except Exception as e:
@@ -270,10 +272,11 @@ class H(BaseHTTPRequestHandler):
         except ValueError:
             return self.send(400, json.dumps({"jsonrpc": "2.0", "id": None,
                                               "error": {"code": -32700, "message": "Parse error"}}))
+        ours = self.headers.get("X-Prooflines-Selfcheck") == "1"     # crosscheck and our own probes
         if isinstance(msg, list):
-            out = [r for r in (handle(m) for m in msg[:20]) if r is not None]
+            out = [r for r in (handle(m, ours) for m in msg[:20]) if r is not None]
             return self.send(200, json.dumps(out)) if out else self.send(202)
-        r = handle(msg)
+        r = handle(msg, ours)
         return self.send(202) if r is None else self.send(200, json.dumps(r, ensure_ascii=False))
 
     def log_message(self, *a):
