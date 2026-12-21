@@ -123,8 +123,12 @@ def t_miners(args):
     return {"miners": ms[:max(1, min(n, 100))], "probe": a.get("agent_path"), "updated": age(a),
             "meaning": "results of our paid probe (every 4 h) over 7 days: settled = paid turns that settled on chain",
             "network_miners_24h": net[:max(1, min(n, 100))],
-            "network_meaning": "every miner with 20+ offer-backed channels in 24 h, from public chain events, fewest "
-                               "non-deliveries first: not_delivered_pct = accepted offers left to time out"}
+            "network_meaning": "every miner with 20+ offer-backed sessions in 24 h, from public chain events, fewest "
+                               "timeouts first: timed_out_pct = accepted sessions that ended in the non-delivery timeout. "
+                               "One timeout does not say who failed, but a miner's share is stable hour to hour, so a "
+                               "high share points at the miner or its endpoint. Compare with network_median_timed_out_pct.",
+            "network_median_timed_out_pct": (load("status/data/sessions.json").get("miners_24h_median_timed_out_pct")
+                                             if net else None)}
 
 
 RPC = "https://flop-testnet-rpc.publicnode.com/"
