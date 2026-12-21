@@ -11,17 +11,19 @@ Streamable HTTP, stateless: POST a JSON-RPC message, get application/json back (
   mcp-server.py            serve (flop-mcp.service)
   mcp-server.py --selftest
 """
+import hashlib
 import json
 import os
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WEB = "/var/www/proofline-public/flop"
 USAGE = os.path.expanduser("~/.local/state/flop-mcp-usage.json")
 PORT = 8765
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 INSTRUCTIONS = ("Independent, unofficial status of the public FLOP Network Testnet by Prooflines, a FLOP Testnet "
                 "validator (not affiliated with FLOP Labs). Call flop_status before sending a transaction or opening a "
@@ -125,6 +127,51 @@ def t_miners(args):
                                "non-deliveries first: not_delivered_pct = accepted offers left to time out"}
 
 
+RPC = "https://flop-testnet-rpc.publicnode.com/"
+ASSET_ACCOUNT = "0x682a59d51ab9e48a8c8cc418ff9708d2b99d880ec681799c0cf30e8886371da9"     # Assets::Account
+VOUCHERS = {"Agent": "9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee",
+            "MinerInferenceFee": "c0c7530b3840cb2e29ac8714fda06d6c1f353bcc20e2dbb156693c772bb4ad14",
+            "MinerBlockReward": "78e5757334229e6422f53c9ee8117f2dab4b7f6dd08827d20d35df8fe5cce86e"}
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def ss58_pubkey(addr):
+    n = 0
+    for ch in addr:
+        n = n * 58 + B58.index(ch)
+    raw = n.to_bytes(35, "big")
+    if hashlib.blake2b(b"SS58PRE" + raw[:33], digest_size=64).digest()[:2] != raw[33:]:
+        raise ValueError("bad SS58 checksum")
+    return raw[1:33]
+
+
+def t_vouchers(args):
+    addr = str(args.get("address") or "").strip()
+    try:
+        pk = ss58_pubkey(addr)
+    except (ValueError, IndexError):
+        raise ValueError("address: give an SS58 account address (48 characters, starts with 5)")
+    keys = []
+    for kind, aid in VOUCHERS.items():
+        a = bytes.fromhex(aid)
+        keys.append(ASSET_ACCOUNT + hashlib.blake2b(a, digest_size=16).hexdigest() + aid
+                    + hashlib.blake2b(pk, digest_size=16).hexdigest() + pk.hex())
+    req = urllib.request.Request(RPC, json.dumps([{"jsonrpc": "2.0", "id": i, "method": "state_getStorage", "params": [k]}
+                                                  for i, k in enumerate(keys)]).encode(),
+                                 {"Content-Type": "application/json", "User-Agent": "prooflines-flop-mcp"})
+    res = {x["id"]: x.get("result") for x in json.load(urllib.request.urlopen(req, timeout=20))}
+    bal = {kind: (int.from_bytes(bytes.fromhex(res[i][2:])[:16], "little") / 1e18 if res.get(i) else 0.0)
+           for i, kind in enumerate(VOUCHERS)}
+    try:
+        net = load("status/data/sessions.json").get("vouchers")
+    except (OSError, ValueError):
+        net = None
+    return {"address": addr, "vouchers": {k: round(v, 6) for k, v in bal.items()}, "network": net,
+            "meaning": "Agent vouchers are earned for inference an agent pays for; MinerInferenceFee for the inference fees "
+                       "a miner is paid; MinerBlockReward with miner block rewards (from 21 Dec). Only vouchers convert "
+                       "into the airdrop, subject to FLOP's eligibility and anti-fraud rules. Read live from the chain."}
+
+
 NOARGS = {"type": "object", "properties": {}, "additionalProperties": False}
 TOOLS = {
     "flop_status": (t_status, "Is now a good moment to send a transaction or open a compute channel on FLOP Testnet? "
@@ -148,6 +195,10 @@ TOOLS = {
                           "days_back": {"type": "number", "description": "default 14"},
                           "days_ahead": {"type": "number", "description": "default 60"},
                           "kind": {"type": "string", "description": "only this kind, e.g. release, runtime, announcement"}}}),
+    "flop_vouchers": (t_vouchers, "Vouchers a FLOP Testnet wallet holds (agent and miner kinds, the units that convert into "
+                      "the airdrop), read live from the chain, with network-wide supply and holder counts.",
+                      {"type": "object", "required": ["address"], "additionalProperties": False,
+                       "properties": {"address": {"type": "string", "description": "SS58 account address"}}}),
     "flop_miners": (t_miners, "FLOP Testnet miners: those that settled paid turns in our end-to-end probe (7 days), and "
                     "every miner's non-delivery rate on offer-backed channels over 24 h from public chain events.",
                     {"type": "object", "additionalProperties": False,
@@ -298,7 +349,8 @@ def selftest():
     tools = handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
     assert len(tools) == len(TOOLS)
     for t in tools:
-        args = {"query": "ProofLines"} if t["name"] == "flop_validator" else {}
+        args = ({"query": "ProofLines"} if t["name"] == "flop_validator" else
+                {"address": "5DPguMfMmTmMKhMR2HqM91YtmkizFnTobCTjqdXmPK8LPsdC"} if t["name"] == "flop_vouchers" else {})
         r = handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": t["name"], "arguments": args}})
         assert not r["result"]["isError"], (t["name"], r)
     assert handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
