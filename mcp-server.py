@@ -289,6 +289,7 @@ pre{{background:color-mix(in srgb,var(--line) 55%,transparent);padding:.7rem .9r
 <p>Claude Code:</p><pre>claude mcp add --transport http flop-testnet https://prooflines.org/flop/mcp</pre>
 <p>Cursor, VS Code, Claude Desktop and other clients: add a remote (Streamable HTTP) server with the URL</p><pre>https://prooflines.org/flop/mcp</pre>
 <p>No key, no sign-up. Transport: Streamable HTTP, stateless (POST JSON-RPC, JSON responses).</p>
+<p>Listed on <a href="https://glama.ai/mcp/connectors/org.prooflines/flop-testnet-status">Glama</a>, where you can see its tools and health: <a href="https://glama.ai/mcp/connectors/org.prooflines/flop-testnet-status"><img src="https://glama.ai/mcp/connectors/org.prooflines/flop-testnet-status/badges/score.svg" alt="FLOP Testnet status MCP connector on Glama" height="20" style="vertical-align:middle"></a></p>
 <h2>Tools</h2><ul>{items}</ul>
 <p class="foot">The same data without MCP: <a href="/flop/status/">status page</a>, <a href="/flop/status/data/agent.json">agent.json</a>, <a href="/flop/status/llms.txt">llms.txt</a>; all tools: <a href="/flop/">prooflines.org/flop</a>. Questions: <a href="https://github.com/flop-labs/network/issues/2421">flop-labs/network#2421</a>.</p>
 </div></body></html>"""
