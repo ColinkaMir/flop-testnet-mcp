@@ -119,7 +119,7 @@ def t_miners(args):
         return {"miner": row, "found": row is not None, "hours": d.get("hours"), "miners": d.get("miners"),
                 "network_median": d.get("median"), "miner_flop_per_billion_gn": d.get("miner_flop_per_billion_gn"),
                 "updated": age(d), "meaning": d.get("notes"),
-                "page": "https://prooflines.org/flop/status/#miner=" + args["address"].strip()}
+                "page": "https://prooflines.org/flop/network/#miner=" + args["address"].strip()}
     a = load("status/data/agent.json")
     n = int(args.get("limit", 20))
     ms = sorted(a.get("miners_settling") or [], key=lambda x: (-(x.get("settled") or 0), x.get("median_s") or 1e9))
