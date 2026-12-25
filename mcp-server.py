@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 WEB = "/var/www/proofline-public/flop"
 USAGE = os.path.expanduser("~/.local/state/flop-mcp-usage.json")
 PORT = 8765
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 INSTRUCTIONS = ("Independent, unofficial status of the public FLOP Network Testnet by Prooflines, a FLOP Testnet "
                 "validator (not affiliated with FLOP Labs). Call flop_status before sending a transaction or opening a "
@@ -113,6 +113,13 @@ def t_calendar(args):
 
 
 def t_miners(args):
+    if args.get("address"):     # 25 Dec: one miner's last 24 h (miners.json from net-sessions.cjs)
+        d = load("status/data/miners.json")
+        row = next((r for r in d.get("rows") or [] if r["miner"] == args["address"].strip()), None)
+        return {"miner": row, "found": row is not None, "hours": d.get("hours"), "miners": d.get("miners"),
+                "network_median": d.get("median"), "miner_flop_per_billion_gn": d.get("miner_flop_per_billion_gn"),
+                "updated": age(d), "meaning": d.get("notes"),
+                "page": "https://prooflines.org/flop/status/#miner=" + args["address"].strip()}
     a = load("status/data/agent.json")
     n = int(args.get("limit", 20))
     ms = sorted(a.get("miners_settling") or [], key=lambda x: (-(x.get("settled") or 0), x.get("median_s") or 1e9))
@@ -204,9 +211,12 @@ TOOLS = {
                       {"type": "object", "required": ["address"], "additionalProperties": False,
                        "properties": {"address": {"type": "string", "description": "SS58 account address"}}}),
     "flop_miners": (t_miners, "FLOP Testnet miners: those that settled paid turns in our end-to-end probe (7 days), and "
-                    "every miner's non-delivery rate on offer-backed channels over 24 h from public chain events.",
+                    "every miner's non-delivery rate on offer-backed channels over 24 h from public chain events. With an address: "
+                    "that miner's last 24 h (channels settled and timed out, verified work G_n, rank, estimated block "
+                    "reward) next to the network median.",
                     {"type": "object", "additionalProperties": False,
-                     "properties": {"limit": {"type": "integer", "description": "default 20, max 100"}}}),
+                     "properties": {"limit": {"type": "integer", "description": "default 20, max 100"},
+                                    "address": {"type": "string", "description": "a miner's SS58 address: look up one miner"}}}),
 }
 
 

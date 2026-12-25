@@ -33,7 +33,7 @@ Cursor, VS Code, Claude Desktop and other clients: add a remote (Streamable HTTP
 | `flop_validator_set` | Set size, countries, hosting providers, regions. |
 | `flop_calendar` | Runtime upgrades, node and client releases, team announcements, deadlines. |
 | `flop_vouchers` | Vouchers a wallet holds (Agent, MinerInferenceFee, MinerBlockReward), read live from the chain, with network supply and holders. |
-| `flop_miners` | Miners that settled paid turns in our end-to-end probe (7 days), and every miner's non-delivery rate over 24 h from public chain events. |
+| `flop_miners` | Miners that settled paid turns in our end-to-end probe (7 days), and every miner's non-delivery rate over 24 h from public chain events. With `address`: one miner's last 24 h (settled, timed out, verified work G_n, rank, estimated block reward) next to the network median. |
 
 All tools are marked read-only. Nothing here signs, sends or holds funds.
 
